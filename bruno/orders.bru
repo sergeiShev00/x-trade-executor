@@ -1,0 +1,18 @@
+meta {
+  name: List Orders
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/orders
+  body: none
+  auth: none
+}
+
+params:query {
+  ~ticker: AAPL
+  ~status: filled
+  ~page: 1
+  ~page_size: 20
+}

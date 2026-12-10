@@ -1,0 +1,21 @@
+meta {
+  name: Orders Empty List
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/orders
+  body: none
+  auth: none
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("items is an array", function() {
+    expect(res.body.items).to.be.an("array");
+  });
+}
