@@ -1,0 +1,41 @@
+[project]
+name = "x-trade-executor"
+version = "0.1.0"
+description = "Trade executor — consumes decision.made events and executes orders via broker"
+readme = "README.md"
+authors = [
+    { name = "Sergik", email = "sea35fox@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "aio-pika>=10.2.3",
+    "alembic>=1.20.1",
+    "fastapi>=0.166.0",
+    "httpx>=0.29.0",
+    "psycopg2-binary>=2.9.13",
+    "sqlalchemy>=2.1.10",
+    "uvicorn>=0.56.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.15,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]

@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)",
+      "Bash(gh pr *)",
+      "Bash(git checkout *)",
+      "Bash(git pull *)",
+      "Bash(openspec context *)",
+      "Bash(openspec new *)",
+      "Bash(openspec status *)",
+      "Bash(openspec instructions *)",
+      "Bash(openspec list *)",
+      "Bash(python3 -c \"import sys,json; s=json.load\\(sys.stdin\\); [print\\(a['id'], a['status']\\) for a in s['artifacts']]\")",
+      "Bash(python3 -c \"import sys,json; d=json.load\\(sys.stdin\\); print\\(d['instruction'][:2000]\\)\")",
+      "Read(//Users/sergik/Desktop/Trade_Bot/**)",
+      "Bash(openspec --version)",
+      "Skill(opsx:propose)",
+      "Bash(python3 -c \"import sys,json; d=json.load\\(sys.stdin\\); [print\\(a['id'], a['status']\\) for a in d['artifacts']]\")",
+      "Skill(opsx:update)",
+      "Skill(opsx:apply)",
+      "Bash(uv run *)",
+      "Bash(git *)",
+      "Bash(.venv/bin/pytest *)"
+    ]
+  }
+}
