@@ -224,3 +224,7 @@ __marimo__/
 
 # Personal Claude Code settings: never commit
 .claude/settings.local.json
+
+# Actual Bruno environments: never commit. Templates: *.bru.example
+bruno/environments/dev.bru
+bruno/e2e/environments/e2e.bru
