@@ -1,4 +1,12 @@
+minimum_pre_commit_version: "3.2.0"
 repos:
+  # Local guard: all work lands on main through pull requests only.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: no-commit-to-branch
+        args: [--branch, main]
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.11.0
     hooks:
