@@ -13,6 +13,35 @@ get {
 params:query {
   ~ticker: AAPL
   ~status: filled
+  ~phase: submitted
+  ~decision_key: replace-me
   ~page: 1
   ~page_size: 20
+}
+
+docs {
+  # GET /orders
+
+  Paginated order log, newest first. One order per `decision.made` decision (unique `decision_key`).
+
+  Filters: `ticker`, `status`, `phase`, `decision_key` (exact), `page`, `page_size` (max 100).
+
+  ## status (public outcome)
+  - `pending` — in flight (any non-terminal phase)
+  - `filled` — Alpaca reported `filled`
+  - `partially_filled` — terminal at Alpaca with `0 < filled_qty`, not fully filled
+  - `canceled` — canceled / expired at Alpaca without any fill
+  - `failed` — never placed or rejected (`failure_reason` says why)
+
+  ## phase (internal state machine)
+  `received` → `reserved` → `submitting` → `submitted` → `settling` → `settled`;
+  terminal: `settled`, `closed` (ended before a reservation was held),
+  `reconciliation_required` (AM refused / never accepted the settlement — needs a human),
+  `legacy` (rows created before capital-api-integration).
+
+  ## Fields
+  Money / price / quantity are decimal strings (or null): `notional_usd`, `qty`, `reserved_qty`,
+  `filled_qty`, `filled_avg_price`, `filled_notional`. Also `reservation_id`, `broker_status`,
+  `filled_at`, `failure_reason`, `failure_detail`, `settlement_attempts`, `decided_at`,
+  `created_at`, `updated_at` (UTC ISO 8601).
 }

@@ -1,5 +1,5 @@
 meta {
-  name: Orders Empty List
+  name: Orders List Shape
   type: http
   seq: 2
 }
@@ -17,5 +17,27 @@ tests {
 
   test("items is an array", function() {
     expect(res.body.items).to.be.an("array");
+  });
+
+  test("pagination fields", function() {
+    expect(res.body.total).to.be.a("number");
+    expect(res.body.page).to.equal(1);
+    expect(res.body.page_size).to.equal(20);
+  });
+
+  test("decimals are strings or null", function() {
+    const fields = ["notional_usd", "qty", "reserved_qty", "filled_qty", "filled_avg_price", "filled_notional"];
+    res.body.items.forEach(function(o) {
+      fields.forEach(function(f) {
+        expect(o[f] === null || typeof o[f] === "string", f).to.equal(true);
+      });
+    });
+  });
+
+  test("status is one of the public values", function() {
+    const allowed = ["pending", "filled", "partially_filled", "canceled", "failed"];
+    res.body.items.forEach(function(o) {
+      expect(allowed).to.include(o.status);
+    });
   });
 }

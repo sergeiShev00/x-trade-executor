@@ -1,0 +1,63 @@
+meta {
+  name: Publish decision.made (buy) — PLACES A PAPER ORDER
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{rabbitmqMgmtUrl}}/api/exchanges/{{rabbitmqVhost}}/decision.made/publish
+  body: json
+  auth: basic
+}
+
+auth:basic {
+  username: {{rabbitmqUser}}
+  password: {{rabbitmqPassword}}
+}
+
+body:json {
+  {"routing_key": "", "payload": "set by the pre-request script", "payload_encoding": "string"}
+}
+
+vars:pre-request {
+  ticker: SPY
+}
+
+script:pre-request {
+  // Manual paper round trip: reserves cash in x-account-management, places a real Alpaca PAPER
+  // market buy for ORDER_NOTIONAL_USD and settles the fill. Run during US market hours.
+  const decisionId = "bruno-buy-" + Date.now();
+  bru.setVar("lastDecisionId", decisionId);
+  const decision = {
+    action: "buy",
+    ticker: bru.getRequestVar("ticker"),
+    sell_percentage: 0,
+    reasoning: "manual Bruno paper round trip",
+    trigger: null,
+    signal_refs: [],
+    decided_at: new Date().toISOString(),
+    decision_id: decisionId,
+  };
+  req.setBody({
+    properties: { delivery_mode: 2, content_type: "application/json" },
+    routing_key: "",
+    payload: JSON.stringify(decision),
+    payload_encoding: "string",
+  });
+}
+
+tests {
+  test("published", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("routed to the executor queue", function() {
+    expect(res.body.routed).to.equal(true);
+  });
+}
+
+docs {
+  Publishes a `buy` decision to the `decision.made` exchange through the RabbitMQ management API.
+  The generated `decision_id` is stored in `lastDecisionId`; follow the order with
+  `Orders by Decision Key` (`pending` → `filled` once Alpaca fills and the reconciler settles).
+}

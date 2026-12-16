@@ -1,3 +1,7 @@
 vars {
   baseUrl: http://localhost:8003
+  rabbitmqMgmtUrl: http://localhost:15672
+  rabbitmqVhost: %2F
+  rabbitmqUser: guest
+  rabbitmqPassword: guest
 }

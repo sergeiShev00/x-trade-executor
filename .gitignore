@@ -140,7 +140,8 @@ celerybeat.pid
 
 # RabbitMQ
 mnesia/
-rabbitmq/
+# root-anchored: must not hide bruno/rabbitmq/ (Bruno requests)
+/rabbitmq/
 rabbitmq-data/
 
 # ActiveMQ

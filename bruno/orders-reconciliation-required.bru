@@ -1,0 +1,35 @@
+meta {
+  name: Orders Needing Reconciliation
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/orders?phase=reconciliation_required
+  body: none
+  auth: none
+}
+
+params:query {
+  phase: reconciliation_required
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("only reconciliation_required orders", function() {
+    res.body.items.forEach(function(o) {
+      expect(o.phase).to.equal("reconciliation_required");
+    });
+  });
+}
+
+docs {
+  Orders whose broker outcome is known but x-account-management refused or never accepted the
+  settlement (`failure_reason`: `fill_exceeds_position`, `fill_exceeds_reservation`,
+  `already_settled`, `reservation_not_found`, `account_management_contract_error`,
+  `account_management_unavailable`). `status` still shows the broker outcome.
+  See README "Reconciliation procedure".
+}

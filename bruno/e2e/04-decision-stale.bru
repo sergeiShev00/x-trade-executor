@@ -1,0 +1,66 @@
+meta {
+  name: Stale decision is not traded
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/orders?decision_key={{staleDecisionId}}
+  body: none
+  auth: none
+}
+
+params:query {
+  decision_key: {{staleDecisionId}}
+}
+
+script:pre-request {
+  // decided_at two hours ago (> DECISION_MAX_AGE_MINUTES = 60): no AM or Alpaca call is made.
+  const axios = require("axios");
+  const mgmt = bru.getEnvVar("rabbitmqMgmtUrl");
+  const vhost = bru.getEnvVar("rabbitmqVhost");
+  const auth = { username: bru.getEnvVar("rabbitmqUser"), password: bru.getEnvVar("rabbitmqPassword") };
+  const decisionId = "e2e-stale-" + Date.now() + "-" + Math.floor(Math.random() * 1e6);
+  bru.setVar("staleDecisionId", decisionId);
+
+  const decision = {
+    action: "buy",
+    ticker: bru.getEnvVar("e2eTicker"),
+    sell_percentage: 0,
+    reasoning: "bruno e2e",
+    trigger: "conviction",
+    signal_refs: [],
+    decided_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    decision_id: decisionId,
+  };
+  const published = await axios.post(
+    `${mgmt}/api/exchanges/${vhost}/decision.made/publish`,
+    { properties: { delivery_mode: 2, content_type: "application/json" }, routing_key: "", payload: JSON.stringify(decision), payload_encoding: "string" },
+    { auth }
+  );
+  if (!published.data.routed) {
+    throw new Error("decision.made message was not routed (is x-trade-executor running?)");
+  }
+
+  const base = bru.getEnvVar("baseUrl");
+  for (let i = 0; i < 40; i++) {
+    const r = await axios.get(`${base}/orders`, { params: { decision_key: decisionId } });
+    if (r.data.total > 0 && r.data.items[0].status !== "pending") break;
+    await bru.sleep(500);
+  }
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("order failed as decision_stale", function() {
+    expect(res.body.total).to.equal(1);
+    const o = res.body.items[0];
+    expect(o.status).to.equal("failed");
+    expect(o.failure_reason).to.equal("decision_stale");
+    expect(o.phase).to.equal("closed");
+    expect(o.reservation_id).to.equal(null);
+  });
+}
