@@ -1,0 +1,59 @@
+meta {
+  name: Invalid decision is dead-lettered
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{rabbitmqMgmtUrl}}/api/queues/{{rabbitmqVhost}}/x-trade-executor.decision.made.dlq
+  body: none
+  auth: basic
+}
+
+auth:basic {
+  username: {{rabbitmqUser}}
+  password: {{rabbitmqPassword}}
+}
+
+script:pre-request {
+  // Reads the DLQ depth, publishes malformed JSON to decision.made and waits until the
+  // executor has nacked it (requeue=false) into x-trade-executor.decision.made.dlq.
+  const axios = require("axios");
+  const mgmt = bru.getEnvVar("rabbitmqMgmtUrl");
+  const vhost = bru.getEnvVar("rabbitmqVhost");
+  const auth = { username: bru.getEnvVar("rabbitmqUser"), password: bru.getEnvVar("rabbitmqPassword") };
+  const dlqUrl = `${mgmt}/api/queues/${vhost}/x-trade-executor.decision.made.dlq`;
+
+  const before = (await axios.get(dlqUrl, { auth })).data.messages || 0;
+  bru.setVar("dlqDepthBefore", before);
+
+  const published = await axios.post(
+    `${mgmt}/api/exchanges/${vhost}/decision.made/publish`,
+    { properties: { delivery_mode: 2, content_type: "application/json" }, routing_key: "", payload: "{not valid json <<< bruno e2e", payload_encoding: "string" },
+    { auth }
+  );
+  if (!published.data.routed) {
+    throw new Error("decision.made message was not routed (is x-trade-executor running?)");
+  }
+
+  // Management API queue stats refresh every few seconds.
+  for (let i = 0; i < 40; i++) {
+    const depth = (await axios.get(dlqUrl, { auth })).data.messages || 0;
+    if (depth >= before + 1) break;
+    await bru.sleep(500);
+  }
+}
+
+tests {
+  test("DLQ exists", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("DLQ is a quorum queue", function() {
+    expect(res.body.type).to.equal("quorum");
+  });
+
+  test("DLQ depth increased by the malformed message", function() {
+    expect(res.body.messages).to.be.at.least(bru.getVar("dlqDepthBefore") + 1);
+  });
+}

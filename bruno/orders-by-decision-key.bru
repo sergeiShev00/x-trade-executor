@@ -1,0 +1,40 @@
+meta {
+  name: Orders by Decision Key
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/orders?decision_key={{decisionKey}}
+  body: none
+  auth: none
+}
+
+params:query {
+  decision_key: {{decisionKey}}
+}
+
+script:pre-request {
+  // Defaults to the decision published last by rabbitmq/publish-decision-*.bru.
+  const key = bru.getVar("lastDecisionId") || bru.getVar("decisionKey");
+  bru.setVar("decisionKey", key || "replace-with-a-decision-id");
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("at most one order per decision", function() {
+    expect(res.body.total).to.be.at.most(1);
+  });
+}
+
+docs {
+  Returns the single order created for a decision (`decision_id` of the `decision.made` event, or
+  the SHA-256 key when the event has no `decision_id`), or an empty list.
+
+  The publish requests in `rabbitmq/` store the generated id in the runtime variable
+  `lastDecisionId`, which is used when present; otherwise set the runtime variable `decisionKey`
+  to look up any other `decision_key`.
+}

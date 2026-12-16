@@ -1,0 +1,63 @@
+meta {
+  name: Publish decision.made (sell) — PLACES A PAPER ORDER
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{rabbitmqMgmtUrl}}/api/exchanges/{{rabbitmqVhost}}/decision.made/publish
+  body: json
+  auth: basic
+}
+
+auth:basic {
+  username: {{rabbitmqUser}}
+  password: {{rabbitmqPassword}}
+}
+
+body:json {
+  {"routing_key": "", "payload": "set by the pre-request script", "payload_encoding": "string"}
+}
+
+vars:pre-request {
+  ticker: SPY
+  sellPercentage: 50
+}
+
+script:pre-request {
+  // Manual paper round trip: reserves shares in x-account-management, sells
+  // min(reserved_qty, Alpaca qty_available) on Alpaca PAPER and settles the real proceeds.
+  const decisionId = "bruno-sell-" + Date.now();
+  bru.setVar("lastDecisionId", decisionId);
+  const decision = {
+    action: "sell",
+    ticker: bru.getRequestVar("ticker"),
+    sell_percentage: parseInt(bru.getRequestVar("sellPercentage"), 10),
+    reasoning: "manual Bruno paper round trip",
+    trigger: null,
+    signal_refs: [],
+    decided_at: new Date().toISOString(),
+    decision_id: decisionId,
+  };
+  req.setBody({
+    properties: { delivery_mode: 2, content_type: "application/json" },
+    routing_key: "",
+    payload: JSON.stringify(decision),
+    payload_encoding: "string",
+  });
+}
+
+tests {
+  test("published", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("routed to the executor queue", function() {
+    expect(res.body.routed).to.equal(true);
+  });
+}
+
+docs {
+  Publishes a `sell` decision (integer `sell_percentage` 1–100). Without an AM position the order
+  ends `failed / no_open_position`; otherwise follow it with `Orders by Decision Key`.
+}

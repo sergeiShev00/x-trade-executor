@@ -1,0 +1,71 @@
+meta {
+  name: Sell decision without AM position fails cleanly
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/orders?decision_key={{noPosDecisionId}}
+  body: none
+  auth: none
+}
+
+params:query {
+  decision_key: {{noPosDecisionId}}
+}
+
+script:pre-request {
+  // Publishes a sell for a made-up ticker (no position in x-account-management): AM answers
+  // 409 no_open_position, so no reservation is held and no Alpaca order is ever placed.
+  const axios = require("axios");
+  const mgmt = bru.getEnvVar("rabbitmqMgmtUrl");
+  const vhost = bru.getEnvVar("rabbitmqVhost");
+  const auth = { username: bru.getEnvVar("rabbitmqUser"), password: bru.getEnvVar("rabbitmqPassword") };
+  const decisionId = "e2e-sell-no-position-" + Date.now() + "-" + Math.floor(Math.random() * 1e6);
+  bru.setVar("noPosDecisionId", decisionId);
+
+  const decision = {
+    action: "sell",
+    ticker: bru.getEnvVar("e2eTicker"),
+    sell_percentage: 50,
+    reasoning: "bruno e2e",
+    trigger: null,
+    signal_refs: [],
+    decided_at: new Date().toISOString(),
+    decision_id: decisionId,
+  };
+  const published = await axios.post(
+    `${mgmt}/api/exchanges/${vhost}/decision.made/publish`,
+    { properties: { delivery_mode: 2, content_type: "application/json" }, routing_key: "", payload: JSON.stringify(decision), payload_encoding: "string" },
+    { auth }
+  );
+  if (!published.data.routed) {
+    throw new Error("decision.made message was not routed (is x-trade-executor running?)");
+  }
+
+  const base = bru.getEnvVar("baseUrl");
+  for (let i = 0; i < 40; i++) {
+    const r = await axios.get(`${base}/orders`, { params: { decision_key: decisionId } });
+    if (r.data.total > 0 && r.data.items[0].status !== "pending") break;
+    await bru.sleep(500);
+  }
+}
+
+tests {
+  test("status is 200", function() {
+    expect(res.status).to.equal(200);
+  });
+
+  test("exactly one order for the decision", function() {
+    expect(res.body.total).to.equal(1);
+  });
+
+  test("order failed with no_open_position before any reservation", function() {
+    const o = res.body.items[0];
+    expect(o.status).to.equal("failed");
+    expect(o.failure_reason).to.equal("no_open_position");
+    expect(o.phase).to.equal("closed");
+    expect(o.reservation_id).to.equal(null);
+    expect(o.alpaca_order_id).to.equal(null);
+  });
+}
