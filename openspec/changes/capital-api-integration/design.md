@@ -396,14 +396,27 @@ Rollback: redeploy the previous image after `alembic downgrade 0001`; delete the
 RabbitMQ UI (the old code declares an exclusive queue and would otherwise leave the durable one accumulating
 messages).
 
-## Open Questions (decided here, need user approval)
+## Resolved Decisions (approved by the user 2026-12-16)
 
-1. Recovery abandons stalled decisions instead of executing them late (D8).
-2. `reconciliation_required` rows show the broker outcome as `status` (e.g. `filled`), not `failed` (D1, D10).
-3. Settlement retry backoff up to 15 min, 20 attempts ≈ 3.6 h total (contract says 20 attempts at the poll
-   interval ≈ 5 min) (D5).
-4. Alpaca `429` on order submission is retried 3 times inline, then the decision fails (D5).
-5. Sell quantity uses Alpaca `qty_available`, not `qty` (D4).
-6. Legacy rows get `phase = legacy` and `decision_key = legacy:<id>` (D13).
-7. `GET /orders` gains `decision_key` / `phase` filters (D15); E2E publishes through the RabbitMQ management API
-   (D16).
+All decisions below were proposed in this design and **approved by the user on 2026-12-16** as written.
+
+1. **Approved.** Recovery abandons stalled decisions instead of executing them late (D8).
+2. **Approved.** `reconciliation_required` rows show the broker outcome as `status` (e.g. `filled`), not
+   `failed` (D1, D10).
+3. **Approved.** Settlement retry backoff up to 15 min, 20 attempts ≈ 3.6 h total (contract says 20 attempts at
+   the poll interval ≈ 5 min) (D5).
+4. **Approved.** Alpaca `429` on order submission is retried 3 times inline, then the decision fails with
+   `broker_unavailable` (D5).
+5. **Approved.** Sell quantity uses Alpaca `qty_available`, not `qty` (D4).
+6. **Approved.** A held reservation possibly created by an exhausted reservation call is not released by the
+   executor; it expires via AM's 72 h TTL (D5).
+7. **Approved.** Legacy rows get `phase = legacy` and `decision_key = legacy:<id>` (D13). `GET /orders` gains
+   `decision_key` / `phase` filters (D15); Bruno E2E covers only deterministic paths (no real Alpaca orders) and
+   publishes through the RabbitMQ management API (D16).
+8. **Approved.** `ORDER_NOTIONAL_USD` is validated at startup: Decimal `>= 1`, at most 2 fractional digits (D12).
+9. **Approved.** A dedicated test database `x_trade_executor_test` is created in the shared Postgres; DB tests
+   run only against `*_test` databases via `TEST_DATABASE_URL` (tasks 0.2, 1.4).
+
+## Open Questions
+
+None.
