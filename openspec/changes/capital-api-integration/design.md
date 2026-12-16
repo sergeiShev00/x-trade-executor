@@ -396,6 +396,17 @@ Rollback: redeploy the previous image after `alembic downgrade 0001`; delete the
 RabbitMQ UI (the old code declares an exclusive queue and would otherwise leave the durable one accumulating
 messages).
 
+## Implementation Notes (2026-12-16)
+
+- **Non-blocking RabbitMQ connect.** The consumer keeps the same 5 connection attempts with backoff, then
+  disables itself, but now connects in a background task. Before, `lifespan` awaited the connect, so a
+  broker outage delayed the HTTP server and (with this change) the reconciler by ~30 s. The spec requires
+  both to start when RabbitMQ is unreachable.
+- **Migrations at container start.** The executor Dockerfile did not copy `alembic/` or run migrations
+  (unlike AM). It now runs `alembic upgrade head && exec uvicorn …`, as the Migration Plan assumes.
+- **Unknown Alpaca order on poll** (`GET /v2/orders/{id}` → 404 for a `submitted` order) is logged as
+  ERROR and retried on the next tick. This should never happen; a human decides what to do.
+
 ## Resolved Decisions (approved by the user 2026-12-16)
 
 All decisions below were proposed in this design and **approved by the user on 2026-12-16** as written.
