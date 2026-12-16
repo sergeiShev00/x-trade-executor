@@ -1,182 +1,329 @@
-"""Tests for execute_buy, execute_sell, and duplicate detection."""
+"""OrderExecutor (consumer path) against the *_test DB with faked AM and Alpaca."""
 
-from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock
+import logging
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
-from app.services.alpaca_client import AlpacaClient, AlpacaError, OrderResult
-from app.services.capital_client import CapitalClient, CapitalClientError
-from app.services.order_executor import execute_buy, execute_sell
+import httpx
+import pytest
 
-DECIDED_AT = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc).isoformat()
-_EVENT_BUY = {"decided_at": DECIDED_AT, "signal_refs": ["ref-1"], "action": "buy"}
-_EVENT_SELL = {"decided_at": DECIDED_AT, "signal_refs": ["ref-1"], "action": "sell"}
-
-
-def _alpaca_ok(order_id: str = "alpaca-1") -> AlpacaClient:
-    m = AsyncMock(spec=AlpacaClient)
-    m.place_buy_order.return_value = OrderResult(order_id=order_id, status="accepted")
-    m.place_sell_order.return_value = OrderResult(order_id=order_id, status="accepted")
-    m.get_position.return_value = {"qty": 10.0}
-    return m
-
-
-def _alpaca_error() -> AlpacaClient:
-    m = AsyncMock(spec=AlpacaClient)
-    m.place_buy_order.side_effect = AlpacaError("rejected")
-    m.place_sell_order.side_effect = AlpacaError("rejected")
-    m.get_position.return_value = {"qty": 10.0}
-    return m
+from app.services import order_repo
+from app.services.decision import Decision
+from tests.fakes import (
+    Clock,
+    FakeAccountManagement,
+    FakeAlpaca,
+    am_error,
+    json_response,
+    make_executor,
+)
 
 
-def _capital_ok() -> CapitalClient:
-    m = AsyncMock(spec=CapitalClient)
-    m.cap_check.return_value = False
-    m.deduct.return_value = None
-    m.credit.return_value = None
-    return m
+@pytest.fixture
+def am() -> FakeAccountManagement:
+    return FakeAccountManagement()
 
 
-def _capital_at_cap() -> CapitalClient:
-    m = AsyncMock(spec=CapitalClient)
-    m.cap_check.return_value = True
-    return m
+@pytest.fixture
+def alpaca() -> FakeAlpaca:
+    return FakeAlpaca()
 
 
-def _capital_unavailable() -> CapitalClient:
-    m = AsyncMock(spec=CapitalClient)
-    m.cap_check.side_effect = CapitalClientError("timeout")
-    return m
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
 
 
-def _db_no_duplicate() -> MagicMock:
-    db = AsyncMock()
-    scalar = MagicMock()
-    scalar.scalar_one_or_none.return_value = None
-    db.execute.return_value = scalar
-    return db
+@pytest.fixture
+def executor(sessions, am, alpaca, clock):
+    return make_executor(sessions, am, alpaca, clock)
 
 
-# ---------------------------------------------------------------------------
-# execute_buy
-# ---------------------------------------------------------------------------
+def _decision(
+    clock: Clock,
+    action: str = "buy",
+    ticker: str = "NVDA",
+    pct: int | None = None,
+    age: timedelta = timedelta(minutes=1),
+    decision_id: str | None = None,
+) -> Decision:
+    return Decision(
+        action=action,
+        ticker=ticker,
+        decided_at=clock.now - age,
+        sell_percentage=pct,
+        signal_refs=["ref-1"],
+        decision_id=decision_id,
+    )
 
 
-class TestExecuteBuy:
-    async def test_successful_fill_and_deduct(self) -> None:
-        db = _db_no_duplicate()
-        order = await execute_buy(
-            "AAPL", "buy", _EVENT_BUY, db, alpaca=_alpaca_ok(), capital=_capital_ok()
+class TestBuy:
+    async def test_happy_path_to_submitted(self, executor, am, alpaca, clock) -> None:
+        order = await executor.process_decision(_decision(clock))
+
+        assert order.phase == "submitted"
+        assert order.status == "pending"
+        assert order.broker_status == "accepted"
+        assert order.alpaca_order_id == alpaca.only_order()["id"]
+        assert order.reservation_id is not None
+
+        [reserve] = am.calls("reserve")
+        assert reserve.headers["Idempotency-Key"] == str(order.id)
+        assert am.bodies("reserve") == [
+            {"side": "buy", "ticker": "NVDA", "notional_usd": "100", "client_ref": str(order.id)}
+        ]
+        [submitted] = alpaca.submitted_bodies()
+        assert submitted == {
+            "symbol": "NVDA",
+            "side": "buy",
+            "type": "market",
+            "time_in_force": "day",
+            "client_order_id": str(order.id),
+            "notional": "100",
+        }
+        assert am.calls("settle") == []  # accepted is not filled
+
+    async def test_average_down_uses_buy_flow(self, executor, am, clock) -> None:
+        order = await executor.process_decision(_decision(clock, action="average_down"))
+        assert order.phase == "submitted"
+        assert am.bodies("reserve")[0]["side"] == "buy"
+
+    async def test_filled_in_submission_response_settles_inline(
+        self, executor, am, alpaca, clock
+    ) -> None:
+        alpaca.submit_script.append(
+            json_response(
+                200,
+                {
+                    "id": "alp-1",
+                    "client_order_id": "x",
+                    "status": "filled",
+                    "filled_qty": "0.712345678",
+                    "filled_avg_price": "140.37",
+                    "filled_at": "2026-12-16T14:31:05Z",
+                    "updated_at": "2026-12-16T14:31:05Z",
+                },
+            )
         )
+        order = await executor.process_decision(_decision(clock))
+
+        assert order.phase == "settled"
         assert order.status == "filled"
-        assert order.alpaca_order_id == "alpaca-1"
+        assert order.filled_qty == Decimal("0.712345678")
+        assert order.filled_notional == Decimal("99.99196282")
+        [settle] = am.bodies("settle")
+        assert settle["avg_fill_price"] == "140.37000000"
+        assert settle["broker_status"] == "filled"
+        assert settle["filled_at"] == "2026-12-16T14:31:05Z"
 
-    async def test_cap_reached_aborts(self) -> None:
-        db = _db_no_duplicate()
-        order = await execute_buy(
-            "AAPL", "buy", _EVENT_BUY, db, alpaca=_alpaca_ok(), capital=_capital_at_cap()
+    @pytest.mark.parametrize(
+        "code",
+        ["exposure_cap_breached", "insufficient_funds", "idempotency_key_reused"],
+    )
+    async def test_am_409_closes(self, executor, am, alpaca, clock, code: str) -> None:
+        am.reserve_script.append(am_error(409, code))
+        order = await executor.process_decision(_decision(clock))
+        assert (order.phase, order.status, order.failure_reason) == ("closed", "failed", code)
+        assert alpaca.requests == []
+
+    async def test_price_unavailable_not_retried(self, executor, am, alpaca, clock) -> None:
+        am.reserve_script.append(am_error(503, "price_unavailable", tickers=["NVDA"]))
+        order = await executor.process_decision(_decision(clock))
+        assert order.failure_reason == "price_unavailable"
+        assert order.phase == "closed"
+        assert len(am.calls("reserve")) == 1
+        assert alpaca.requests == []
+
+    async def test_am_unreachable(self, executor, am, alpaca, clock) -> None:
+        am.reserve_script.extend(
+            [httpx.ConnectError, httpx.ReadTimeout, json_response(500, {}), httpx.ConnectError]
         )
+        order = await executor.process_decision(_decision(clock))
+        assert order.failure_reason == "account_management_unavailable"
         assert order.status == "failed"
-        assert order.failure_reason == "cap_reached"
+        assert len(am.calls("reserve")) == 4
+        assert alpaca.requests == []
 
-    async def test_cap_check_unavailable_aborts(self) -> None:
-        db = _db_no_duplicate()
-        order = await execute_buy(
-            "AAPL", "buy", _EVENT_BUY, db, alpaca=_alpaca_ok(), capital=_capital_unavailable()
+    async def test_connect_error_then_success(self, executor, am, alpaca, clock) -> None:
+        am.reserve_script.append(httpx.ConnectError)
+        order = await executor.process_decision(_decision(clock))
+        assert order.phase == "submitted"
+        keys = {r.headers["Idempotency-Key"] for r in am.calls("reserve")}
+        assert keys == {str(order.id)}
+
+    async def test_am_422_contract_error(self, executor, am, clock, caplog) -> None:
+        am.reserve_script.append(json_response(422, {"detail": [{"msg": "bad field"}]}))
+        with caplog.at_level(logging.ERROR):
+            order = await executor.process_decision(_decision(clock))
+        assert order.failure_reason == "account_management_contract_error"
+        assert "bad field" in (order.failure_detail or "")
+        assert any("contract error" in r.message for r in caplog.records)
+
+    async def test_alpaca_4xx_releases_and_fails(self, executor, am, alpaca, clock) -> None:
+        alpaca.submit_script.append(
+            json_response(403, {"code": 40310000, "message": "account blocked"})
         )
+        order = await executor.process_decision(_decision(clock))
+        assert order.phase == "settled"
         assert order.status == "failed"
-        assert order.failure_reason == "cap_check_unavailable"
+        assert order.failure_reason == "broker_rejected"
+        assert "account blocked" in (order.failure_detail or "")
+        [settle] = am.bodies("settle")
+        assert settle == {
+            "filled_qty": "0",
+            "avg_fill_price": None,
+            "broker": "alpaca",
+            "broker_order_id": None,
+            "broker_status": "rejected",
+            "filled_at": None,
+        }
 
-    async def test_alpaca_error_marks_failed(self) -> None:
-        db = _db_no_duplicate()
-        order = await execute_buy(
-            "AAPL", "buy", _EVENT_BUY, db, alpaca=_alpaca_error(), capital=_capital_ok()
-        )
+    async def test_alpaca_429_exhausted(self, executor, am, alpaca, clock) -> None:
+        alpaca.submit_script.extend(json_response(429, {}) for _ in range(4))
+        order = await executor.process_decision(_decision(clock))
+        assert order.failure_reason == "broker_unavailable"
         assert order.status == "failed"
-        assert "rejected" in (order.failure_reason or "")
+        assert am.bodies("settle")[0]["broker_status"] == "not_placed"
 
-    async def test_deduct_failure_logs_warning_but_order_stays_filled(self) -> None:
-        capital = _capital_ok()
-        capital.deduct.side_effect = CapitalClientError("timeout")
-        db = _db_no_duplicate()
-        order = await execute_buy(
-            "AAPL", "buy", _EVENT_BUY, db, alpaca=_alpaca_ok(), capital=capital
+    async def test_timeout_but_order_exists(self, executor, am, alpaca, clock) -> None:
+        alpaca.lose_submit_reply = httpx.ReadTimeout
+        alpaca.submit_status = "new"
+        order = await executor.process_decision(_decision(clock))
+        assert order.phase == "submitted"
+        assert order.alpaca_order_id == alpaca.only_order()["id"]
+        assert len(alpaca.calls("submit")) == 1  # never resubmitted blindly
+        assert len(alpaca.calls("lookup")) == 1
+
+    async def test_5xx_and_order_missing_releases(self, executor, am, alpaca, clock) -> None:
+        alpaca.submit_script.append(json_response(502, {}))
+        order = await executor.process_decision(_decision(clock))
+        assert order.phase == "settled"
+        assert order.failure_reason == "broker_unavailable"
+        assert am.bodies("settle")[0]["broker_status"] == "not_placed"
+        assert len(alpaca.calls("submit")) == 1
+
+    async def test_lookup_unavailable_stays_submitting(self, executor, am, alpaca, clock) -> None:
+        alpaca.submit_script.append(httpx.ConnectError)
+        alpaca.lookup_script.extend([httpx.ConnectError] * 4)
+        order = await executor.process_decision(_decision(clock))
+        assert order.phase == "submitting"
+        assert order.status == "pending"
+        assert am.calls("settle") == []
+
+    async def test_stale_decision(self, executor, am, alpaca, clock) -> None:
+        order = await executor.process_decision(_decision(clock, age=timedelta(hours=2)))
+        assert (order.phase, order.status, order.failure_reason) == (
+            "closed",
+            "failed",
+            "decision_stale",
         )
-        assert order.status == "filled"
+        assert am.requests == [] and alpaca.requests == []
 
 
-# ---------------------------------------------------------------------------
-# execute_sell
-# ---------------------------------------------------------------------------
+class TestSell:
+    async def test_fractional_sell(self, executor, am, alpaca, clock) -> None:
+        alpaca.add_position("NVDA", "0.712345678")
+        order = await executor.process_decision(_decision(clock, action="sell", pct=50))
 
+        assert order.phase == "submitted"
+        assert order.reserved_qty == Decimal("0.356172839")
+        assert order.qty == Decimal("0.356172839")
+        [reserve] = am.bodies("reserve")
+        assert reserve["sell_fraction"] == "0.5"
+        assert "notional_usd" not in reserve
+        [submitted] = alpaca.submitted_bodies()
+        assert submitted["qty"] == "0.356172839"
+        assert submitted["side"] == "sell"
+        assert "notional" not in submitted
 
-class TestExecuteSell:
-    async def test_successful_fill_and_credit(self) -> None:
-        db = _db_no_duplicate()
-        order = await execute_sell(
-            "AAPL", 50, _EVENT_SELL, db, alpaca=_alpaca_ok(), capital=_capital_ok()
-        )
-        assert order.status == "filled"
-        assert order.qty == 5.0  # floor(10 * 50 / 100)
+    async def test_broker_holds_less_than_reserved(
+        self, executor, am, alpaca, clock, caplog
+    ) -> None:
+        am.sell_qty = Decimal("1.0")
+        alpaca.add_position("NVDA", "1.0", qty_available="0.8")
+        with caplog.at_level(logging.WARNING):
+            order = await executor.process_decision(_decision(clock, action="sell", pct=100))
+        assert alpaca.submitted_bodies()[0]["qty"] == "0.8"
+        assert order.qty == Decimal("0.8")
+        assert any("ledger_broker_mismatch" in r.message for r in caplog.records)
 
-    async def test_no_position_aborts(self) -> None:
-        alpaca = _alpaca_ok()
-        alpaca.get_position.return_value = None
-        db = _db_no_duplicate()
-        order = await execute_sell(
-            "AAPL", 50, _EVENT_SELL, db, alpaca=alpaca, capital=_capital_ok()
-        )
+    async def test_no_broker_position(self, executor, am, alpaca, clock, caplog) -> None:
+        with caplog.at_level(logging.WARNING):
+            order = await executor.process_decision(_decision(clock, action="sell", pct=50))
+        assert order.phase == "settled"
         assert order.status == "failed"
-        assert order.failure_reason == "no_position"
+        assert order.failure_reason == "no_broker_position"
+        assert alpaca.calls("submit") == []
+        assert am.bodies("settle")[0]["broker_status"] == "not_placed"
+        assert any("ledger_broker_mismatch" in r.message for r in caplog.records)
 
-    async def test_qty_zero_aborts(self) -> None:
-        alpaca = _alpaca_ok()
-        alpaca.get_position.return_value = {"qty": 1.0}
-        db = _db_no_duplicate()
-        order = await execute_sell("AAPL", 1, _EVENT_SELL, db, alpaca=alpaca, capital=_capital_ok())
-        assert order.status == "failed"
-        assert order.failure_reason == "qty_zero"
+    async def test_position_lookup_unavailable(self, executor, am, alpaca, clock) -> None:
+        alpaca.position_script.extend([httpx.ConnectError] * 4)
+        order = await executor.process_decision(_decision(clock, action="sell", pct=50))
+        assert order.failure_reason == "broker_unavailable"
+        assert alpaca.calls("submit") == []
+        assert len(am.calls("settle")) == 1
 
-    async def test_alpaca_error_marks_failed(self) -> None:
-        db = _db_no_duplicate()
-        order = await execute_sell(
-            "AAPL", 50, _EVENT_SELL, db, alpaca=_alpaca_error(), capital=_capital_ok()
-        )
-        assert order.status == "failed"
-
-    async def test_credit_failure_logs_warning_but_order_stays_filled(self) -> None:
-        capital = _capital_ok()
-        capital.credit.side_effect = CapitalClientError("timeout")
-        db = _db_no_duplicate()
-        order = await execute_sell(
-            "AAPL", 50, _EVENT_SELL, db, alpaca=_alpaca_ok(), capital=capital
-        )
-        assert order.status == "filled"
+    async def test_no_open_position_in_am(self, executor, am, alpaca, clock) -> None:
+        am.reserve_script.append(am_error(409, "no_open_position", ticker="NVDA"))
+        order = await executor.process_decision(_decision(clock, action="sell", pct=50))
+        assert (order.phase, order.failure_reason) == ("closed", "no_open_position")
+        assert alpaca.requests == []
 
 
-# ---------------------------------------------------------------------------
-# Duplicate detection
-# ---------------------------------------------------------------------------
+class TestIdempotency:
+    async def test_redelivery_in_reserved_places_without_second_reservation(
+        self, sessions, am, alpaca, clock
+    ) -> None:
+        decision = _decision(clock)
+        # First delivery: crash right after the reservation was stored.
+        alpaca.submit_script.append(httpx.ConnectError)
+        alpaca.lookup_script.extend([httpx.ConnectError] * 4)
+        first = make_executor(sessions, am, alpaca, clock)
+        order = await first.process_decision(decision)
+        assert order.phase == "submitting"
+        # Simulate the crash point: move the row back to `reserved` (as if the process died
+        # before the submitting transition was persisted).
+        await order_repo.transition(sessions, order.id, "submitting", "reserved")
 
+        order = await make_executor(sessions, am, alpaca, clock).process_decision(decision)
+        assert order.phase == "submitted"
+        assert len(am.calls("reserve")) == 1
 
-class TestDuplicateDetection:
-    async def test_duplicate_buy_skips_alpaca_call(self) -> None:
-        alpaca = _alpaca_ok()
-        db = AsyncMock()
-        existing = MagicMock()
-        existing.scalar_one_or_none.return_value = MagicMock(status="filled")
-        existing.scalar_one.return_value = MagicMock(status="filled")
-        db.execute.return_value = existing
+    async def test_duplicate_of_terminal_order_makes_no_calls(
+        self, executor, am, alpaca, clock
+    ) -> None:
+        decision = _decision(clock)
+        am.reserve_script.append(am_error(409, "insufficient_funds"))
+        first = await executor.process_decision(decision)
+        am.requests.clear()
+        alpaca.requests.clear()
 
-        await execute_buy("AAPL", "buy", _EVENT_BUY, db, alpaca=alpaca, capital=_capital_ok())
-        alpaca.place_buy_order.assert_not_called()
+        again = await executor.process_decision(decision)
+        assert again.id == first.id
+        assert again.phase == "closed"
+        assert am.requests == [] and alpaca.requests == []
 
-    async def test_duplicate_sell_skips_alpaca_call(self) -> None:
-        alpaca = _alpaca_ok()
-        db = AsyncMock()
-        existing = MagicMock()
-        existing.scalar_one_or_none.return_value = MagicMock(status="filled")
-        existing.scalar_one.return_value = MagicMock(status="filled")
-        db.execute.return_value = existing
+    async def test_duplicate_of_submitted_order_makes_no_calls(
+        self, executor, am, alpaca, clock
+    ) -> None:
+        decision = _decision(clock, decision_id="dup-1")
+        first = await executor.process_decision(decision)
+        am.requests.clear()
+        alpaca.requests.clear()
+        again = await executor.process_decision(decision)
+        assert again.id == first.id and again.phase == "submitted"
+        assert am.requests == [] and alpaca.requests == []
 
-        await execute_sell("AAPL", 50, _EVENT_SELL, db, alpaca=alpaca, capital=_capital_ok())
-        alpaca.place_sell_order.assert_not_called()
+    async def test_old_decision_redelivered_after_reservation_is_not_stale_guarded(
+        self, sessions, am, alpaca
+    ) -> None:
+        clock = Clock(datetime.now(UTC))
+        decision = _decision(clock)
+        alpaca.submit_script.append(httpx.ConnectError)
+        alpaca.lookup_script.extend([httpx.ConnectError] * 4)
+        order = await make_executor(sessions, am, alpaca, clock).process_decision(decision)
+        await order_repo.transition(sessions, order.id, "submitting", "reserved")
+        clock.advance(hours=3)
+        order = await make_executor(sessions, am, alpaca, clock).process_decision(decision)
+        assert order.phase == "submitted"
