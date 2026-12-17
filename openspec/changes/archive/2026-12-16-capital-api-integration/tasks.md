@@ -75,7 +75,7 @@
 
 - [x] 13.1 README: flow (reserve → submit → reconcile → settle), phases / statuses, env vars, queue topology, reconciliation procedure for `reconciliation_required` — verify: README sections present
 - [x] 13.2 PR text states "Requires x-account-management PR #14 (trade-reservations) merged and deployed — done 2026-12-16"; after merge rebuild only `x-trade-executor` — verify: `/health` 200, `alembic current` = `0002`, RabbitMQ UI shows `x-trade-executor.decision.made` (quorum, 1 consumer), `bru run --env e2e` green
-- [ ] 13.3 Post-deploy verification on the stack (done by the user after merge): rebuild only `x-trade-executor`; `/health` 200; `alembic current` = `0002`; RabbitMQ UI shows `x-trade-executor.decision.made` (quorum, 1 consumer) and the DLQ; recreate local `bruno/e2e/environments/e2e.bru` from the template and run `bru run --env e2e`; optionally a market-hours paper round trip with `bruno/rabbitmq/publish-decision-buy.bru` (task 11.2 verify)
+- [x] 13.3 (Verified 2026-12-16 on the local stack: migration 0001 -> 0002 applied at container start, `/health` 200, quorum queue with 1 consumer + quorum DLQ present, `bru run --env e2e` 17/17. Optional paper round trip not run.) Post-deploy verification on the stack (done by the user after merge): rebuild only `x-trade-executor`; `/health` 200; `alembic current` = `0002`; RabbitMQ UI shows `x-trade-executor.decision.made` (quorum, 1 consumer) and the DLQ; recreate local `bruno/e2e/environments/e2e.bru` from the template and run `bru run --env e2e`; optionally a market-hours paper round trip with `bruno/rabbitmq/publish-decision-buy.bru` (task 11.2 verify)
 
 ## Verification notes (2026-12-16, before merge)
 

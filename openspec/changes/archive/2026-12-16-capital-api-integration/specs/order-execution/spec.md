@@ -34,9 +34,13 @@ is not positive, no order SHALL be placed, the reservation SHALL be released (`f
 SHALL proceed and the same WARNING SHALL be logged. If the position lookup fails transiently after 3 retries, the
 reservation SHALL be released and the order SHALL end `failed / broker_unavailable`.
 
-#### Scenario: Fractional sell
+#### Scenario: Successful sell order
 - **WHEN** `reserved_qty = 0.356172839` and Alpaca `qty_available = "0.712345678"`
-- **THEN** a sell order is submitted with `qty: "0.356172839"`
+- **THEN** a fractional market sell order is submitted with `qty: "0.356172839"`
+
+#### Scenario: Calculated qty rounds to zero
+- **WHEN** Alpaca returns the position with `qty_available = "0"`, so `min(reserved_qty, qty_available)` is not positive
+- **THEN** no order is submitted, the reservation is released, the order ends `failed / no_broker_position`, and a WARNING `ledger_broker_mismatch` is logged
 
 #### Scenario: Broker holds less than AM reserved
 - **WHEN** `reserved_qty = 1.0` and Alpaca `qty_available = "0.8"`
@@ -60,6 +64,14 @@ terminal status the order SHALL be settled immediately; otherwise it SHALL move 
 #### Scenario: Order accepted but not yet filled
 - **WHEN** Alpaca answers the submission with `201` and `status: "accepted"`
 - **THEN** the order is phase `submitted`, `status = pending`, and no settlement is sent yet
+
+#### Scenario: Order fills successfully
+- **WHEN** the order reconciler sees Alpaca report a submitted order as `filled`
+- **THEN** the settlement is sent and on success the order is `status = filled`
+
+#### Scenario: Submission times out
+- **WHEN** the Alpaca order submission times out
+- **THEN** the order is NOT marked `failed` immediately; it is resolved by looking the order up by `client_order_id` (see "Ambiguous submission resolution")
 
 #### Scenario: Order filled in the submission response
 - **WHEN** Alpaca answers the submission with `status: "filled"`, `filled_qty`, `filled_avg_price`

@@ -1,4 +1,9 @@
-## MODIFIED Requirements
+# order-log Specification
+
+## Purpose
+Persists every order attempt and its outcome to PostgreSQL and exposes a paginated read endpoint so operators can audit all executions.
+
+## Requirements
 
 ### Requirement: Persist all order attempts
 The system SHALL write an `Order` record for every valid decision before any external call, regardless of outcome.
@@ -13,7 +18,7 @@ and SHALL be derived as follows: any non-terminal phase → `pending`; ended bef
 `filled_qty > 0` otherwise, `canceled` if `filled_qty = 0` and the Alpaca status is `canceled` or `expired`,
 `failed` if the order was rejected or never placed.
 
-#### Scenario: Order record created before any external call
+#### Scenario: Order record created before submission
 - **WHEN** a valid decision is consumed
 - **THEN** an `Order` row with `status: pending`, phase `received` and its `decision_key` exists before AM or Alpaca is called
 
